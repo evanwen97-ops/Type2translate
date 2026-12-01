@@ -1,0 +1,5 @@
+PyQt6>=6.5.0
+uiautomation>=2.0.18
+pynput>=1.7.6
+httpx>=0.25.0
+openai>=1.0.0
