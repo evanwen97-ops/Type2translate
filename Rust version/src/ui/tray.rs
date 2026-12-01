@@ -22,6 +22,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 pub const CMD_TOGGLE_ENABLED: u32 = 1001;
+pub const CMD_TOGGLE_AUTOSTART: u32 = 1002;
 pub const CMD_ENGINE_EDGE: u32 = 1010;
 pub const CMD_ENGINE_GOOGLE: u32 = 1011;
 pub const CMD_ENGINE_API: u32 = 1012;
@@ -236,6 +237,17 @@ impl TrayIcon {
                 MF_STRING | en_flag,
                 CMD_TOGGLE_ENABLED as usize,
                 PCWSTR(to_wide("启用实时翻译 (Ctrl+Alt+T)").as_ptr()),
+            );
+            let auto_flag = if crate::autostart::is_autostart_enabled() {
+                MF_CHECKED
+            } else {
+                MF_UNCHECKED
+            };
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING | auto_flag,
+                CMD_TOGGLE_AUTOSTART as usize,
+                PCWSTR(to_wide("开机自动启动").as_ptr()),
             );
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
 

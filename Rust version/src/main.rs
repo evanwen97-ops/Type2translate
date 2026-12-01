@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod autostart;
 mod caret;
 mod config;
 mod filter;
@@ -16,7 +17,7 @@ use crate::ui::popup::FloatingPopup;
 use crate::ui::settings::open_settings_dialog;
 use crate::ui::tray::{
     TrayIcon, CMD_DIR_AUTO, CMD_DIR_EN2ZH, CMD_DIR_ZH2EN, CMD_ENGINE_API, CMD_ENGINE_EDGE,
-    CMD_ENGINE_GOOGLE, CMD_OPEN_SETTINGS, CMD_QUIT, CMD_TOGGLE_ENABLED,
+    CMD_ENGINE_GOOGLE, CMD_OPEN_SETTINGS, CMD_QUIT, CMD_TOGGLE_AUTOSTART, CMD_TOGGLE_ENABLED,
 };
 use crate::ui::{
     to_wide, WM_APP_CONFIG_CHANGED, WM_APP_POPUP_UPDATE, WM_APP_TOGGLE_ENABLED, WM_APP_TRAY_ICON,
@@ -123,6 +124,24 @@ unsafe extern "system" fn host_wnd_proc(
                     match cmd {
                         CMD_TOGGLE_ENABLED => {
                             let _ = PostMessageW(hwnd, WM_APP_TOGGLE_ENABLED, WPARAM(0), LPARAM(0));
+                        }
+                        CMD_TOGGLE_AUTOSTART => {
+                            let next = !autostart::is_autostart_enabled();
+                            if autostart::set_autostart(next).is_ok() {
+                                if let Ok(guard) = app_slot().lock() {
+                                    if let Some(rt) = guard.as_ref() {
+                                        rt.config_store.update(|c| c.autostart = next);
+                                        rt.tray.show_balloon(
+                                            "Type2translate",
+                                            if next {
+                                                "已开启开机自动启动"
+                                            } else {
+                                                "已取消开机自动启动"
+                                            },
+                                        );
+                                    }
+                                }
+                            }
                         }
                         CMD_ENGINE_EDGE => {
                             if let Ok(guard) = app_slot().lock() {

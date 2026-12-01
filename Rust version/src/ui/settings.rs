@@ -32,6 +32,7 @@ const EM_SETPASSWORDCHAR: u32 = 0x00CC;
 const TBM_GETPOS: u32 = 0x0400;
 
 const ID_CHK_ENABLED: i32 = 201;
+const ID_CHK_AUTOSTART: i32 = 218;
 const ID_CHK_SMART: i32 = 202;
 const ID_CHK_DICT: i32 = 203;
 const ID_CMB_DIR: i32 = 204;
@@ -150,6 +151,7 @@ unsafe fn sync_dynamic_enable(hwnd: HWND) {
 
 unsafe fn populate_from_config(hwnd: HWND, cfg: &AppConfig) {
     set_checked(hwnd, ID_CHK_ENABLED, cfg.enabled);
+    set_checked(hwnd, ID_CHK_AUTOSTART, crate::autostart::is_autostart_enabled());
     set_checked(hwnd, ID_CHK_SMART, cfg.smart_filter);
     set_checked(hwnd, ID_CHK_DICT, cfg.dict_for_single_word);
 
@@ -204,6 +206,8 @@ unsafe fn save_from_dialog(hwnd: HWND) {
     };
 
     let enabled = is_checked(hwnd, ID_CHK_ENABLED);
+    let autostart = is_checked(hwnd, ID_CHK_AUTOSTART);
+    let _ = crate::autostart::set_autostart(autostart);
     let smart_filter = is_checked(hwnd, ID_CHK_SMART);
     let dict_for_single_word = is_checked(hwnd, ID_CHK_DICT);
 
@@ -263,6 +267,7 @@ unsafe fn save_from_dialog(hwnd: HWND) {
 
     store.update(|c| {
         c.enabled = enabled;
+        c.autostart = autostart;
         c.smart_filter = smart_filter;
         c.dict_for_single_word = dict_for_single_word;
         c.direction = direction;
@@ -382,7 +387,7 @@ pub fn open_settings_dialog(owner_hwnd: HWND, store: ConfigStore) {
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             560,
-            640,
+            668,
             None,
             None,
             hinst,
@@ -503,6 +508,8 @@ pub fn open_settings_dialog(owner_hwnd: HWND, store: ConfigStore) {
 
         let mut y = 14;
         mk_check("启用实时打字翻译（全局开关 Ctrl+Alt+T）", ID_CHK_ENABLED, 18, y, 480);
+        y += 28;
+        mk_check("开机自动启动（随 Windows 登录静默运行）", ID_CHK_AUTOSTART, 18, y, 480);
         y += 28;
         mk_check("智能降噪（自动跳过网址、路径、代码片段、纯数字）", ID_CHK_SMART, 18, y, 480);
         y += 28;

@@ -595,8 +595,10 @@ impl WatcherController {
         let mut caret = get_win32_caret_rect();
 
         // 4. ValuePattern check (IsReadOnly + fallback text)
+        let mut vp_raw_full = String::new();
         let mut vp_line = String::new();
         let mut has_vp = false;
+        let mut vp_is_multiline_doc = false;
         if let Ok(pat_unk) = ctrl.GetCurrentPattern(UIA_ValuePatternId) {
             if let Ok(vp) = pat_unk.cast::<IUIAutomationValuePattern>() {
                 has_vp = true;
@@ -607,8 +609,10 @@ impl WatcherController {
                     let raw = clean_invisible(&bstr.to_string());
                     let trimmed = raw.trim_end_matches(['\r', '\n']);
                     if !trimmed.is_empty() {
+                        vp_raw_full = trimmed.to_string();
                         if trimmed.contains('\n') || trimmed.contains('\r') {
                             is_multiline = true;
+                            vp_is_multiline_doc = true;
                             vp_line = last_non_empty_line(trimmed);
                         } else {
                             vp_line = trimmed.to_string();
@@ -699,7 +703,19 @@ impl WatcherController {
 
         let prefer_value_pattern =
             ctrl_type == UIA_EditControlTypeId || ctrl_type == UIA_ComboBoxControlTypeId;
-        let mut text = choose_best_text(&tp_line, &vp_line, has_vp && prefer_value_pattern);
+        let is_long_doc_editor = ctrl_type == UIA_DocumentControlTypeId
+            || matches!(
+                proc_name.as_str(),
+                "obsidian.exe" | "notepad.exe" | "notepad++.exe" | "winword.exe" | "wps.exe"
+            );
+        let mut text = choose_best_text(
+            &tp_line,
+            &vp_line,
+            &vp_raw_full,
+            has_vp && prefer_value_pattern && !vp_is_multiline_doc,
+            vp_is_multiline_doc && has_tp,
+            is_long_doc_editor,
+        );
 
         let char_count = text.chars().count();
         if char_count > cfg.max_input_length {
@@ -754,12 +770,40 @@ fn clean_invisible(s: &str) -> String {
 }
 
 /// Choose the most accurate text between TextPattern and ValuePattern:
-/// - When `use_value_pattern_authoritative` is true (EditControl / ComboBoxControl that implements
-///   ValuePattern, e.g. Antigravity, Electron chat boxes, WeChat, web inputs), ValuePattern is the
-///   single source of truth (even when empty, so clearing the box never falls back to sibling labels
-///   like "Message input" or "Add context").
-/// - Otherwise (DocumentControl / Office canvases like Word/PPT/Notepad), prefer TextPattern's caret line.
-pub fn choose_best_text(tp_line: &str, vp_line: &str, use_value_pattern_authoritative: bool) -> String {
+/// - Single-line EditControl with ValuePattern (e.g. Antigravity single line, WeChat, web inputs):
+///   ValuePattern is the single source of truth.
+/// - Multi-line ValuePattern + TextPattern:
+///   - If `tp_line` is non-empty AND actually appears inside `vp_raw_full` (e.g. Obsidian / Notepad
+///     where `tp_line` is the true caret line inside the document), use `tp_line`.
+///   - If `tp_line` is non-empty but NOT in `vp_raw_full` (e.g. Antigravity `Shift+Enter` where
+///     `tp_line` is sibling UI label `"Add context"` while `vp_raw_full` is `"使用翻译\n测试"`),
+///     ignore the bogus `tp_line` and use `vp_line` (`"测试"`).
+///   - If `tp_line` is empty: in long document editors (Obsidian/Notepad/Word) return `""` so empty
+///     lines stay hidden; in short chat boxes fall back to `vp_line`.
+pub fn choose_best_text(
+    tp_line: &str,
+    vp_line: &str,
+    vp_raw_full: &str,
+    use_value_pattern_authoritative: bool,
+    vp_is_multiline_with_tp: bool,
+    is_long_doc_editor: bool,
+) -> String {
+    if vp_is_multiline_with_tp {
+        let tp_trimmed = tp_line.trim();
+        if !tp_trimmed.is_empty() {
+            if vp_raw_full.contains(tp_trimmed) {
+                return tp_trimmed.to_string();
+            }
+            // tp_line is an unrelated sibling UI label (e.g. "Add context")
+            return vp_line.to_string();
+        }
+        return if is_long_doc_editor {
+            String::new()
+        } else {
+            vp_line.to_string()
+        };
+    }
+
     if use_value_pattern_authoritative {
         vp_line.to_string()
     } else if !tp_line.is_empty() {
@@ -844,14 +888,31 @@ mod tests {
 
     #[test]
     fn test_choose_best_text_edit_vs_document() {
-        // EditControl with ValuePattern (e.g. Antigravity): ValuePattern is authoritative
-        assert_eq!(choose_best_text("Add context", "测试", true), "测试");
-        assert_eq!(choose_best_text("Message input", "", true), "");
+        // EditControl with single-line ValuePattern (e.g. Antigravity single line)
+        assert_eq!(choose_best_text("Add context", "测试", "测试", true, false, false), "测试");
+        assert_eq!(choose_best_text("Message input", "", "", true, false, false), "");
+
+        // Antigravity Shift+Enter multi-line: tp is bogus sibling label "Add context", NOT in vp_raw_full
+        assert_eq!(
+            choose_best_text("Add context", "测试", "使用翻译\n测试", false, true, false),
+            "测试"
+        );
+
+        // Obsidian multi-line doc: tp is the real caret line inside vp_raw_full
+        assert_eq!(
+            choose_best_text("效果 ", "文档最后一行", "第一行\n效果\n文档最后一行", false, true, true),
+            "效果"
+        );
+        // Obsidian empty line: hide instead of showing document's last line
+        assert_eq!(
+            choose_best_text("", "文档最后一行", "第一行\n\n文档最后一行", false, true, true),
+            ""
+        );
 
         // DocumentControl (e.g. Word/PPT): prefer TextPattern caret line
-        assert_eq!(choose_best_text("你好", "Add context", false), "你好");
-        assert_eq!(choose_best_text("", "大家好", false), "大家好");
-        assert_eq!(choose_best_text("好", "大家好", false), "大家好");
-        assert_eq!(choose_best_text("Hello world", "", false), "Hello world");
+        assert_eq!(choose_best_text("你好", "Add context", "", false, false, true), "你好");
+        assert_eq!(choose_best_text("", "大家好", "大家好", false, false, false), "大家好");
+        assert_eq!(choose_best_text("好", "大家好", "大家好", false, false, false), "大家好");
+        assert_eq!(choose_best_text("Hello world", "", "", false, false, false), "Hello world");
     }
 }

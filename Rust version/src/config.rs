@@ -72,6 +72,9 @@ pub struct AppConfig {
     #[serde(default = "default_true")]
     pub enabled: bool,
 
+    #[serde(default)]
+    pub autostart: bool,
+
     #[serde(default = "default_engine_mode")]
     pub engine_mode: String,
 
@@ -122,6 +125,7 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             enabled: true,
+            autostart: false,
             engine_mode: default_engine_mode(),
             free_provider: default_free_provider(),
             direction: default_direction(),
