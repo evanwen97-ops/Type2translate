@@ -16,8 +16,9 @@ use crate::translator::TranslationScheduler;
 use crate::ui::popup::FloatingPopup;
 use crate::ui::settings::open_settings_dialog;
 use crate::ui::tray::{
-    TrayIcon, CMD_DIR_AUTO, CMD_DIR_EN2ZH, CMD_DIR_ZH2EN, CMD_ENGINE_API, CMD_ENGINE_EDGE,
-    CMD_ENGINE_GOOGLE, CMD_OPEN_SETTINGS, CMD_QUIT, CMD_TOGGLE_AUTOSTART, CMD_TOGGLE_ENABLED,
+    show_context_menu_for_hwnd, TrayIcon, CMD_DIR_AUTO, CMD_DIR_EN2ZH, CMD_DIR_ZH2EN,
+    CMD_ENGINE_API, CMD_ENGINE_EDGE, CMD_ENGINE_GOOGLE, CMD_OPEN_SETTINGS, CMD_QUIT,
+    CMD_TOGGLE_AUTOSTART, CMD_TOGGLE_ENABLED,
 };
 use crate::ui::{
     to_wide, WM_APP_CONFIG_CHANGED, WM_APP_POPUP_UPDATE, WM_APP_TOGGLE_ENABLED, WM_APP_TRAY_ICON,
@@ -42,16 +43,20 @@ struct AppRuntime {
     popup: FloatingPopup,
     tray: TrayIcon,
     watcher: Arc<WatcherController>,
-    pending_popup: Mutex<Option<PopupState>>,
 }
 
 unsafe impl Send for AppRuntime {}
 unsafe impl Sync for AppRuntime {}
 
 static APP_RUNTIME: OnceLock<Mutex<Option<AppRuntime>>> = OnceLock::new();
+static PENDING_POPUP: OnceLock<Mutex<Option<PopupState>>> = OnceLock::new();
 
 fn app_slot() -> &'static Mutex<Option<AppRuntime>> {
     APP_RUNTIME.get_or_init(|| Mutex::new(None))
+}
+
+fn pending_popup_slot() -> &'static Mutex<Option<PopupState>> {
+    PENDING_POPUP.get_or_init(|| Mutex::new(None))
 }
 
 fn sync_all_after_config(rt: &AppRuntime) {
@@ -69,9 +74,10 @@ unsafe extern "system" fn host_wnd_proc(
 ) -> LRESULT {
     match msg {
         WM_APP_POPUP_UPDATE => {
-            if let Ok(guard) = app_slot().lock() {
-                if let Some(rt) = guard.as_ref() {
-                    if let Some(state) = rt.pending_popup.lock().unwrap().take() {
+            let state_opt = pending_popup_slot().lock().ok().and_then(|mut g| g.take());
+            if let Some(state) = state_opt {
+                if let Ok(guard) = app_slot().lock() {
+                    if let Some(rt) = guard.as_ref() {
                         rt.popup.apply_state(state);
                     }
                 }
@@ -114,12 +120,12 @@ unsafe extern "system" fn host_wnd_proc(
                     open_settings_dialog(hwnd, store);
                 }
             } else if ev == WM_RBUTTONUP {
-                let cmd = {
-                    let guard = app_slot().lock().unwrap();
-                    guard
-                        .as_ref()
-                        .and_then(|rt| rt.tray.show_context_menu(&rt.config_store.get()))
-                };
+                // Snapshot config and release app_slot() BEFORE opening modal TrackPopupMenu
+                let cfg_opt = app_slot()
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.as_ref().map(|rt| rt.config_store.get()));
+                let cmd = cfg_opt.and_then(|cfg| show_context_menu_for_hwnd(hwnd, &cfg));
                 if let Some(cmd) = cmd {
                     match cmd {
                         CMD_TOGGLE_ENABLED => {
@@ -288,10 +294,9 @@ fn main() {
         scheduler,
         tokio_rt.handle().clone(),
         move |state| {
-            if let Ok(guard) = app_slot().lock() {
-                if let Some(rt) = guard.as_ref() {
-                    *rt.pending_popup.lock().unwrap() = Some(state);
-                }
+            // Standalone lock: NEVER touches app_slot(), completely eliminating re-entrant / AB-BA deadlocks
+            if let Ok(mut pending) = pending_popup_slot().lock() {
+                *pending = Some(state);
             }
             unsafe {
                 let _ = PostMessageW(
@@ -329,7 +334,6 @@ fn main() {
         popup,
         tray,
         watcher: Arc::clone(&watcher),
-        pending_popup: Mutex::new(None),
     });
 
     watcher.start_background_thread();

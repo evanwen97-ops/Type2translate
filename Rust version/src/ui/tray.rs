@@ -226,121 +226,126 @@ impl TrayIcon {
     }
 
     pub fn show_context_menu(&self, cfg: &AppConfig) -> Option<u32> {
-        unsafe {
-            let menu = CreatePopupMenu().ok()?;
-            let eng_menu = CreatePopupMenu().ok()?;
-            let dir_menu = CreatePopupMenu().ok()?;
+        show_context_menu_for_hwnd(self.hwnd, cfg)
+    }
+}
 
-            let en_flag = if cfg.enabled { MF_CHECKED } else { MF_UNCHECKED };
-            let _ = AppendMenuW(
-                menu,
-                MF_STRING | en_flag,
-                CMD_TOGGLE_ENABLED as usize,
-                PCWSTR(to_wide("启用实时翻译 (Ctrl+Alt+T)").as_ptr()),
-            );
-            let auto_flag = if crate::autostart::is_autostart_enabled() {
-                MF_CHECKED
-            } else {
-                MF_UNCHECKED
-            };
-            let _ = AppendMenuW(
-                menu,
-                MF_STRING | auto_flag,
-                CMD_TOGGLE_AUTOSTART as usize,
-                PCWSTR(to_wide("开机自动启动").as_ptr()),
-            );
-            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+/// Show the tray context menu without needing to hold any application mutex across the modal loop.
+pub fn show_context_menu_for_hwnd(hwnd: HWND, cfg: &AppConfig) -> Option<u32> {
+    unsafe {
+        let menu = CreatePopupMenu().ok()?;
+        let eng_menu = CreatePopupMenu().ok()?;
+        let dir_menu = CreatePopupMenu().ok()?;
 
-            // Engine submenu
-            let is_api = cfg.engine_mode == "api";
-            let is_google = !is_api && cfg.free_provider == "google";
-            let is_edge = !is_api && !is_google;
+        let en_flag = if cfg.enabled { MF_CHECKED } else { MF_UNCHECKED };
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING | en_flag,
+            CMD_TOGGLE_ENABLED as usize,
+            PCWSTR(to_wide("启用实时翻译 (Ctrl+Alt+T)").as_ptr()),
+        );
+        let auto_flag = if crate::autostart::is_autostart_enabled() {
+            MF_CHECKED
+        } else {
+            MF_UNCHECKED
+        };
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING | auto_flag,
+            CMD_TOGGLE_AUTOSTART as usize,
+            PCWSTR(to_wide("开机自动启动").as_ptr()),
+        );
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
 
-            let _ = AppendMenuW(
-                eng_menu,
-                MF_STRING | if is_edge { MF_CHECKED } else { MF_UNCHECKED },
-                CMD_ENGINE_EDGE as usize,
-                PCWSTR(to_wide("Edge / Bing 免费（国内直连）").as_ptr()),
-            );
-            let _ = AppendMenuW(
-                eng_menu,
-                MF_STRING | if is_google { MF_CHECKED } else { MF_UNCHECKED },
-                CMD_ENGINE_GOOGLE as usize,
-                PCWSTR(to_wide("Google 免费").as_ptr()),
-            );
-            let _ = AppendMenuW(
-                eng_menu,
-                MF_STRING | if is_api { MF_CHECKED } else { MF_UNCHECKED },
-                CMD_ENGINE_API as usize,
-                PCWSTR(to_wide("大模型 API (OpenAI 兼容)").as_ptr()),
-            );
-            let _ = AppendMenuW(
-                menu,
-                MF_POPUP,
-                eng_menu.0 as usize,
-                PCWSTR(to_wide("翻译引擎").as_ptr()),
-            );
+        // Engine submenu
+        let is_api = cfg.engine_mode == "api";
+        let is_google = !is_api && cfg.free_provider == "google";
+        let is_edge = !is_api && !is_google;
 
-            // Direction submenu
-            let _ = AppendMenuW(
-                dir_menu,
-                MF_STRING | if cfg.direction == "auto" { MF_CHECKED } else { MF_UNCHECKED },
-                CMD_DIR_AUTO as usize,
-                PCWSTR(to_wide("自动中↔英互译").as_ptr()),
-            );
-            let _ = AppendMenuW(
-                dir_menu,
-                MF_STRING | if cfg.direction == "zh2en" { MF_CHECKED } else { MF_UNCHECKED },
-                CMD_DIR_ZH2EN as usize,
-                PCWSTR(to_wide("仅中 → 英").as_ptr()),
-            );
-            let _ = AppendMenuW(
-                dir_menu,
-                MF_STRING | if cfg.direction == "en2zh" { MF_CHECKED } else { MF_UNCHECKED },
-                CMD_DIR_EN2ZH as usize,
-                PCWSTR(to_wide("仅英 → 中").as_ptr()),
-            );
-            let _ = AppendMenuW(
-                menu,
-                MF_POPUP,
-                dir_menu.0 as usize,
-                PCWSTR(to_wide("翻译方向").as_ptr()),
-            );
+        let _ = AppendMenuW(
+            eng_menu,
+            MF_STRING | if is_edge { MF_CHECKED } else { MF_UNCHECKED },
+            CMD_ENGINE_EDGE as usize,
+            PCWSTR(to_wide("Edge / Bing 免费（国内直连）").as_ptr()),
+        );
+        let _ = AppendMenuW(
+            eng_menu,
+            MF_STRING | if is_google { MF_CHECKED } else { MF_UNCHECKED },
+            CMD_ENGINE_GOOGLE as usize,
+            PCWSTR(to_wide("Google 免费").as_ptr()),
+        );
+        let _ = AppendMenuW(
+            eng_menu,
+            MF_STRING | if is_api { MF_CHECKED } else { MF_UNCHECKED },
+            CMD_ENGINE_API as usize,
+            PCWSTR(to_wide("大模型 API (OpenAI 兼容)").as_ptr()),
+        );
+        let _ = AppendMenuW(
+            menu,
+            MF_POPUP,
+            eng_menu.0 as usize,
+            PCWSTR(to_wide("翻译引擎").as_ptr()),
+        );
 
-            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-            let _ = AppendMenuW(
-                menu,
-                MF_STRING,
-                CMD_OPEN_SETTINGS as usize,
-                PCWSTR(to_wide("设置...").as_ptr()),
-            );
-            let _ = AppendMenuW(
-                menu,
-                MF_STRING,
-                CMD_QUIT as usize,
-                PCWSTR(to_wide("退出").as_ptr()),
-            );
+        // Direction submenu
+        let _ = AppendMenuW(
+            dir_menu,
+            MF_STRING | if cfg.direction == "auto" { MF_CHECKED } else { MF_UNCHECKED },
+            CMD_DIR_AUTO as usize,
+            PCWSTR(to_wide("自动中↔英互译").as_ptr()),
+        );
+        let _ = AppendMenuW(
+            dir_menu,
+            MF_STRING | if cfg.direction == "zh2en" { MF_CHECKED } else { MF_UNCHECKED },
+            CMD_DIR_ZH2EN as usize,
+            PCWSTR(to_wide("仅中 → 英").as_ptr()),
+        );
+        let _ = AppendMenuW(
+            dir_menu,
+            MF_STRING | if cfg.direction == "en2zh" { MF_CHECKED } else { MF_UNCHECKED },
+            CMD_DIR_EN2ZH as usize,
+            PCWSTR(to_wide("仅英 → 中").as_ptr()),
+        );
+        let _ = AppendMenuW(
+            menu,
+            MF_POPUP,
+            dir_menu.0 as usize,
+            PCWSTR(to_wide("翻译方向").as_ptr()),
+        );
 
-            let mut pt = POINT::default();
-            let _ = GetCursorPos(&mut pt);
-            let _ = SetForegroundWindow(self.hwnd);
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            CMD_OPEN_SETTINGS as usize,
+            PCWSTR(to_wide("设置...").as_ptr()),
+        );
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            CMD_QUIT as usize,
+            PCWSTR(to_wide("退出").as_ptr()),
+        );
 
-            let cmd = TrackPopupMenu(
-                menu,
-                TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_RETURNCMD,
-                pt.x,
-                pt.y,
-                0,
-                self.hwnd,
-                None,
-            );
-            let _ = DestroyMenu(menu);
+        let mut pt = POINT::default();
+        let _ = GetCursorPos(&mut pt);
+        let _ = SetForegroundWindow(hwnd);
 
-            if cmd.0 > 0 {
-                Some(cmd.0 as u32)
-            } else {
-                None
-            }
+        let cmd = TrackPopupMenu(
+            menu,
+            TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_RETURNCMD,
+            pt.x,
+            pt.y,
+            0,
+            hwnd,
+            None,
+        );
+        let _ = DestroyMenu(menu);
+
+        if cmd.0 > 0 {
+            Some(cmd.0 as u32)
+        } else {
+            None
         }
     }
 }
