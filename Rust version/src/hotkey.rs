@@ -16,6 +16,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 pub enum HotkeyAction {
     ActivityOnly,
     Replace,
+    ForceCapture,
     Copy,
     HideEsc,
     EnterClear,
@@ -101,8 +102,10 @@ impl HotkeyState {
         is_down: bool,
         now: Instant,
         replace_hotkey: &str,
+        force_capture_hotkey: &str,
     ) -> HotkeyAction {
         let hk = replace_hotkey.trim().to_lowercase();
+        let cap_hk = force_capture_hotkey.trim().to_lowercase();
 
         if is_down {
             if Self::is_alt(vk) {
@@ -161,6 +164,11 @@ impl HotkeyState {
                 return HotkeyAction::Replace;
             }
 
+            // Configured force-capture hotkey (for WeChat 4.x / black-box apps & selections)
+            if self.matches_combo(vk, &cap_hk) {
+                return HotkeyAction::ForceCapture;
+            }
+
             // Alt+C: copy translation
             if self.alt_down && !self.ctrl_down && vk == VK_C.0 {
                 return HotkeyAction::Copy;
@@ -198,7 +206,7 @@ impl HotkeyState {
     }
 }
 
-type HookCallback = Box<dyn Fn(u16, bool) + Send + Sync>;
+type HookCallback = Box<dyn Fn(u16, bool) -> bool + Send + Sync>;
 
 static HOOK_CALLBACK: OnceLock<Mutex<Option<HookCallback>>> = OnceLock::new();
 
@@ -216,12 +224,16 @@ unsafe extern "system" fn low_level_keyboard_proc(
             // Ignore injected synthetic keys (from our own SendInput replacer)
             const LLKHF_INJECTED: u32 = 0x10;
             if (kb.flags.0 & LLKHF_INJECTED) == 0 {
+                let mut swallow = false;
                 if let Some(lock) = HOOK_CALLBACK.get() {
                     if let Ok(guard) = lock.lock() {
                         if let Some(cb) = guard.as_ref() {
-                            cb(kb.vkCode as u16, is_down);
+                            swallow = cb(kb.vkCode as u16, is_down);
                         }
                     }
+                }
+                if swallow {
+                    return LRESULT(1);
                 }
             }
         }
@@ -236,7 +248,7 @@ pub struct KeyboardHookGuard {
 impl KeyboardHookGuard {
     pub fn install<F>(callback: F) -> Result<Self, String>
     where
-        F: Fn(u16, bool) + Send + Sync + 'static,
+        F: Fn(u16, bool) -> bool + Send + Sync + 'static,
     {
         let lock = HOOK_CALLBACK.get_or_init(|| Mutex::new(None));
         *lock.lock().unwrap() = Some(Box::new(callback));
@@ -272,25 +284,29 @@ mod tests {
         let t0 = Instant::now();
 
         // Alt+Tab should NOT count as first tap
-        assert_eq!(st.on_key_event(VK_LMENU.0, true, t0, "double_alt"), HotkeyAction::ActivityOnly);
-        assert_eq!(st.on_key_event(VK_TAB.0, true, t0 + Duration::from_millis(20), "double_alt"), HotkeyAction::ActivityOnly);
-        assert_eq!(st.on_key_event(VK_TAB.0, false, t0 + Duration::from_millis(40), "double_alt"), HotkeyAction::ActivityOnly);
-        assert_eq!(st.on_key_event(VK_LMENU.0, false, t0 + Duration::from_millis(60), "double_alt"), HotkeyAction::ActivityOnly);
+        assert_eq!(st.on_key_event(VK_LMENU.0, true, t0, "double_alt", "alt+q"), HotkeyAction::ActivityOnly);
+        assert_eq!(st.on_key_event(VK_TAB.0, true, t0 + Duration::from_millis(20), "double_alt", "alt+q"), HotkeyAction::ActivityOnly);
+        assert_eq!(st.on_key_event(VK_TAB.0, false, t0 + Duration::from_millis(40), "double_alt", "alt+q"), HotkeyAction::ActivityOnly);
+        assert_eq!(st.on_key_event(VK_LMENU.0, false, t0 + Duration::from_millis(60), "double_alt", "alt+q"), HotkeyAction::ActivityOnly);
 
         // Single pure Alt tap after Alt+Tab should NOT trigger yet
-        assert_eq!(st.on_key_event(VK_LMENU.0, true, t0 + Duration::from_millis(120), "double_alt"), HotkeyAction::ActivityOnly);
-        assert_eq!(st.on_key_event(VK_LMENU.0, false, t0 + Duration::from_millis(160), "double_alt"), HotkeyAction::ActivityOnly);
+        assert_eq!(st.on_key_event(VK_LMENU.0, true, t0 + Duration::from_millis(120), "double_alt", "alt+q"), HotkeyAction::ActivityOnly);
+        assert_eq!(st.on_key_event(VK_LMENU.0, false, t0 + Duration::from_millis(160), "double_alt", "alt+q"), HotkeyAction::ActivityOnly);
 
         // Second pure Alt tap within 380ms SHOULD trigger Replace
-        assert_eq!(st.on_key_event(VK_LMENU.0, true, t0 + Duration::from_millis(260), "double_alt"), HotkeyAction::Replace);
+        assert_eq!(st.on_key_event(VK_LMENU.0, true, t0 + Duration::from_millis(260), "double_alt", "alt+q"), HotkeyAction::Replace);
     }
 
     #[test]
     fn test_custom_combo_hotkey() {
         let mut st = HotkeyState::new();
         let t0 = Instant::now();
-        assert_eq!(st.on_key_event(VK_LCONTROL.0, true, t0, "ctrl+shift+space"), HotkeyAction::ActivityOnly);
-        assert_eq!(st.on_key_event(VK_LSHIFT.0, true, t0, "ctrl+shift+space"), HotkeyAction::ActivityOnly);
-        assert_eq!(st.on_key_event(VK_SPACE.0, true, t0, "ctrl+shift+space"), HotkeyAction::Replace);
+        assert_eq!(st.on_key_event(VK_LCONTROL.0, true, t0, "ctrl+shift+space", "alt+q"), HotkeyAction::ActivityOnly);
+        assert_eq!(st.on_key_event(VK_LSHIFT.0, true, t0, "ctrl+shift+space", "alt+q"), HotkeyAction::ActivityOnly);
+        assert_eq!(st.on_key_event(VK_SPACE.0, true, t0, "ctrl+shift+space", "alt+q"), HotkeyAction::Replace);
+
+        let mut st2 = HotkeyState::new();
+        assert_eq!(st2.on_key_event(VK_LMENU.0, true, t0, "double_alt", "alt+q"), HotkeyAction::ActivityOnly);
+        assert_eq!(st2.on_key_event(b'Q' as u16, true, t0, "double_alt", "alt+q"), HotkeyAction::ForceCapture);
     }
 }

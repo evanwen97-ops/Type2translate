@@ -211,3 +211,60 @@ pub fn replace_input_with_translation(translated_text: &str, is_multiline: bool)
 
     true
 }
+
+/// Force-capture text from black-box apps (e.g. WeChat 4.x Qt) or highlighted selections:
+/// 1. Backs up clipboard and writes a sentinel value.
+/// 2. Tries `Ctrl+C` first: if the user highlighted text, returns `(text, true)` without touching input.
+/// 3. Otherwise sends `Ctrl+A` -> `Ctrl+C` -> `Right` (restores caret) and returns `(text, false)`.
+/// 4. Restores the original clipboard content automatically.
+pub fn capture_focused_or_selected_text() -> Option<(String, bool)> {
+    const SENTINEL: &str = "__T2T_CAPTURE_SENTINEL_9F3A__";
+    let previous_clip = get_clipboard_text();
+    let _ = set_clipboard_text(SENTINEL);
+
+    // Wait briefly for the trigger hotkey (e.g. Alt+Q) to settle and release modifiers
+    thread::sleep(Duration::from_millis(75));
+    release_modifiers();
+    thread::sleep(Duration::from_millis(25));
+
+    // Step 1: try Ctrl+C first (captures highlighted text if any)
+    tap_combo(VK_CONTROL, VIRTUAL_KEY(b'C' as u16));
+    thread::sleep(Duration::from_millis(75));
+
+    let mut captured: Option<(String, bool)> = None;
+    if let Some(txt) = get_clipboard_text() {
+        if txt != SENTINEL && !txt.trim().is_empty() {
+            captured = Some((txt, true));
+        }
+    }
+
+    // Step 2: no selection -> select entire input box (Ctrl+A -> Ctrl+C -> Right)
+    if captured.is_none() {
+        tap_combo(VK_CONTROL, VIRTUAL_KEY(b'A' as u16));
+        thread::sleep(Duration::from_millis(35));
+        tap_combo(VK_CONTROL, VIRTUAL_KEY(b'C' as u16));
+        thread::sleep(Duration::from_millis(85));
+        // Move caret back to end so the box doesn't stay highlighted
+        tap_vk(VK_RIGHT);
+
+        if let Some(txt) = get_clipboard_text() {
+            if txt != SENTINEL && !txt.trim().is_empty() {
+                captured = Some((txt, false));
+            }
+        }
+    }
+
+    // Step 3: restore previous clipboard
+    match previous_clip {
+        Some(prev) => {
+            let _ = set_clipboard_text(&prev);
+        }
+        None => {
+            if get_clipboard_text().as_deref() == Some(SENTINEL) {
+                let _ = set_clipboard_text("");
+            }
+        }
+    }
+
+    captured
+}

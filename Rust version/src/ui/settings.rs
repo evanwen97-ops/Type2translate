@@ -1,6 +1,6 @@
 //! Native Win32 GUI Settings Dialog (opacity slider, hotkey presets/custom, API config, blacklist).
 
-use crate::config::{AppConfig, ConfigStore, HOTKEY_PRESETS};
+use crate::config::{AppConfig, ConfigStore, CAPTURE_HOTKEY_PRESETS, HOTKEY_PRESETS};
 use crate::ui::{to_wide, WM_APP_CONFIG_CHANGED};
 use std::sync::{Mutex, OnceLock};
 use windows::core::PCWSTR;
@@ -42,6 +42,8 @@ const ID_SLD_OPACITY: i32 = 207;
 const ID_LBL_OPACITY: i32 = 208;
 const ID_CMB_HOTKEY: i32 = 209;
 const ID_TXT_CUSTOM_HK: i32 = 210;
+const ID_CMB_CAP_HOTKEY: i32 = 222;
+const ID_TXT_CUSTOM_CAP_HK: i32 = 223;
 const ID_CMB_ENGINE: i32 = 211;
 const ID_TXT_BASEURL: i32 = 212;
 const ID_TXT_APIKEY: i32 = 213;
@@ -147,6 +149,13 @@ unsafe fn sync_dynamic_enable(hwnd: HWND) {
         let _ = EnableWindow(c, is_custom);
         let _ = ShowWindow(c, if is_custom { SW_SHOW } else { SW_HIDE });
     }
+
+    let cap_idx = get_combo_idx(hwnd, ID_CMB_CAP_HOTKEY);
+    let is_cap_custom = cap_idx == CAPTURE_HOTKEY_PRESETS.len() as i32;
+    if let Ok(c) = GetDlgItem(hwnd, ID_TXT_CUSTOM_CAP_HK) {
+        let _ = EnableWindow(c, is_cap_custom);
+        let _ = ShowWindow(c, if is_cap_custom { SW_SHOW } else { SW_HIDE });
+    }
 }
 
 unsafe fn populate_from_config(hwnd: HWND, cfg: &AppConfig) {
@@ -176,6 +185,15 @@ unsafe fn populate_from_config(hwnd: HWND, cfg: &AppConfig) {
     } else {
         set_combo_idx(hwnd, ID_CMB_HOTKEY, HOTKEY_PRESETS.len() as i32);
         set_ctrl_text(hwnd, ID_TXT_CUSTOM_HK, &hk);
+    }
+
+    let cap_hk = cfg.force_capture_hotkey.trim().to_lowercase();
+    if let Some(pos) = CAPTURE_HOTKEY_PRESETS.iter().position(|(v, _)| *v == cap_hk) {
+        set_combo_idx(hwnd, ID_CMB_CAP_HOTKEY, pos as i32);
+        set_ctrl_text(hwnd, ID_TXT_CUSTOM_CAP_HK, "");
+    } else {
+        set_combo_idx(hwnd, ID_CMB_CAP_HOTKEY, CAPTURE_HOTKEY_PRESETS.len() as i32);
+        set_ctrl_text(hwnd, ID_TXT_CUSTOM_CAP_HK, &cap_hk);
     }
 
     let eng_idx = if cfg.engine_mode == "api" {
@@ -246,6 +264,18 @@ unsafe fn save_from_dialog(hwnd: HWND) {
         }
     };
 
+    let cap_idx = get_combo_idx(hwnd, ID_CMB_CAP_HOTKEY) as usize;
+    let force_capture_hotkey = if cap_idx < CAPTURE_HOTKEY_PRESETS.len() {
+        CAPTURE_HOTKEY_PRESETS[cap_idx].0.to_string()
+    } else {
+        let custom = get_ctrl_text(hwnd, ID_TXT_CUSTOM_CAP_HK).trim().to_lowercase();
+        if custom.is_empty() {
+            "alt+q".to_string()
+        } else {
+            custom
+        }
+    };
+
     let (engine_mode, free_provider) = match get_combo_idx(hwnd, ID_CMB_ENGINE) {
         1 => ("free".to_string(), "google".to_string()),
         2 => ("api".to_string(), store.get().free_provider),
@@ -275,6 +305,7 @@ unsafe fn save_from_dialog(hwnd: HWND) {
         c.debounce_delay = debounce_delay;
         c.popup_opacity = popup_opacity;
         c.replace_hotkey = replace_hotkey;
+        c.force_capture_hotkey = force_capture_hotkey;
         c.engine_mode = engine_mode;
         c.free_provider = free_provider;
         c.base_url = base_url;
@@ -306,7 +337,9 @@ unsafe extern "system" fn settings_wnd_proc(
             let id = (wparam.0 & 0xFFFF) as i32;
             let notif = ((wparam.0 >> 16) & 0xFFFF) as u32;
             match id {
-                ID_CMB_ENGINE | ID_CMB_HOTKEY if notif == windows::Win32::UI::WindowsAndMessaging::CBN_SELCHANGE => {
+                ID_CMB_ENGINE | ID_CMB_HOTKEY | ID_CMB_CAP_HOTKEY
+                    if notif == windows::Win32::UI::WindowsAndMessaging::CBN_SELCHANGE =>
+                {
                     sync_dynamic_enable(hwnd);
                 }
                 ID_BTN_SHOWKEY => {
@@ -387,7 +420,7 @@ pub fn open_settings_dialog(owner_hwnd: HWND, store: ConfigStore) {
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             560,
-            668,
+            702,
             None,
             None,
             hinst,
@@ -574,6 +607,13 @@ pub fn open_settings_dialog(owner_hwnd: HWND, store: ConfigStore) {
         hk_labels.push("自定义组合键...");
         mk_combo(ID_CMB_HOTKEY, 128, y, 240, &hk_labels);
         mk_edit(ID_TXT_CUSTOM_HK, 376, y, 144, 25, ES_AUTOHSCROLL as u32);
+        y += 34;
+
+        mk_label("强制提取热键：", 18, y, 105);
+        let mut cap_labels: Vec<&str> = CAPTURE_HOTKEY_PRESETS.iter().map(|(_, l)| *l).collect();
+        cap_labels.push("自定义组合键...");
+        mk_combo(ID_CMB_CAP_HOTKEY, 128, y, 240, &cap_labels);
+        mk_edit(ID_TXT_CUSTOM_CAP_HK, 376, y, 144, 25, ES_AUTOHSCROLL as u32);
         y += 38;
 
         mk_label("翻译引擎：", 18, y, 105);

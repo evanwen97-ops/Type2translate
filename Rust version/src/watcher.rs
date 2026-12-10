@@ -1,10 +1,12 @@
 //! Background COM UI Automation watcher and shared interaction coordinator.
 
-use crate::caret::{get_process_name_by_pid, get_win32_caret_rect, CaretRect};
+use crate::caret::{get_cursor_caret_rect, get_process_name_by_pid, get_win32_caret_rect, CaretRect};
 use crate::config::{AppConfig, ConfigStore};
 use crate::filter::{detect_target_language, is_single_word_query, should_skip_translation};
 use crate::hotkey::{HotkeyAction, HotkeyState};
-use crate::replacer::{replace_input_with_translation, set_clipboard_text};
+use crate::replacer::{
+    capture_focused_or_selected_text, replace_input_with_translation, set_clipboard_text,
+};
 use crate::translator::{TranslationResult, TranslationScheduler};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -208,20 +210,92 @@ impl WatcherController {
         }
     }
 
-    pub fn handle_key_event(&self, vk: u16, is_down: bool) {
+    /// Returns `true` if the keyboard hook should swallow this key event so the target app
+    /// does not also type the trigger character (e.g. `q` from `Alt+Q`).
+    pub fn handle_key_event(self: &Arc<Self>, vk: u16, is_down: bool) -> bool {
         let now = Instant::now();
-        let replace_hk = self.config_store.get().replace_hotkey;
+        let cfg = self.config_store.get();
 
         let action = {
             let mut st = self.state.lock().unwrap();
             st.last_key_time = now;
-            st.hotkey_state.on_key_event(vk, is_down, now, &replace_hk)
+            st.hotkey_state.on_key_event(
+                vk,
+                is_down,
+                now,
+                &cfg.replace_hotkey,
+                &cfg.force_capture_hotkey,
+            )
         };
 
+        // Never swallow modifier keys themselves (Alt/Ctrl/Shift) so OS modifier state stays clean
+        let is_modifier_vk = matches!(vk, 0x10 | 0x11 | 0x12 | 0xA0..=0xA5);
+
         match action {
-            HotkeyAction::ActivityOnly => {}
+            HotkeyAction::ActivityOnly => false,
             HotkeyAction::ToggleEnabled => {
                 (self.on_toggle_enabled)();
+                !is_modifier_vk
+            }
+            HotkeyAction::ForceCapture => {
+                if !cfg.enabled {
+                    return false;
+                }
+                let this = Arc::clone(self);
+                let cfg_clone = cfg.clone();
+                // Pause UIA briefly while synthetic Ctrl+C / Ctrl+A runs
+                {
+                    let mut st = self.state.lock().unwrap();
+                    st.suppress_until = Some(now + Duration::from_millis(450));
+                }
+                thread::spawn(move || {
+                    let Some((raw, _was_selected)) = capture_focused_or_selected_text() else {
+                        return;
+                    };
+                    let mut stripped = raw.trim().to_string();
+                    if stripped.is_empty() {
+                        return;
+                    }
+                    let char_count = stripped.chars().count();
+                    if char_count > cfg_clone.max_input_length {
+                        stripped = stripped
+                            .chars()
+                            .skip(char_count - cfg_clone.max_input_length)
+                            .collect();
+                    }
+                    if detect_target_language(&stripped, &cfg_clone.direction).is_none() {
+                        return;
+                    }
+                    let caret = get_win32_caret_rect().unwrap_or_else(get_cursor_caret_rect);
+                    {
+                        let mut st = this.state.lock().unwrap();
+                        st.last_control_id = None; // Keep popup alive in UIA black-box apps (e.g. WeChat 4.x)
+                        st.last_caret = caret;
+                        st.last_text = stripped.clone();
+                        st.is_multiline = false;
+                        st.force_hide = false;
+                        st.needs_translate = false;
+                        st.latest_original = stripped.clone();
+                        st.latest_result = None;
+                        let loading = if cfg_clone.dict_for_single_word
+                            && is_single_word_query(&stripped)
+                        {
+                            "查词中..."
+                        } else {
+                            "翻译中..."
+                        };
+                        this.emit_popup_locked(
+                            &mut st,
+                            stripped.clone(),
+                            loading.to_string(),
+                            true,
+                            String::new(),
+                            None,
+                        );
+                    }
+                    this.dispatch_async_translation(cfg_clone, stripped);
+                });
+                !is_modifier_vk
             }
             HotkeyAction::Replace => {
                 let replace_job = {
@@ -257,17 +331,21 @@ impl WatcherController {
                     }
                 };
 
+                let did_replace = replace_job.is_some();
                 if let Some((text, multiline)) = replace_job {
                     thread::spawn(move || {
                         let _ = replace_input_with_translation(&text, multiline);
                     });
                 }
+                did_replace && !is_modifier_vk
             }
             HotkeyAction::Copy => {
+                let mut copied = false;
                 let mut st = self.state.lock().unwrap();
                 if st.popup_visible {
                     if let Some(res) = st.latest_result.clone() {
                         if !res.replace_text.is_empty() && set_clipboard_text(&res.replace_text) {
+                            copied = true;
                             let orig = st.latest_original.clone();
                             let hint = format!("已复制: {} ✓", res.replace_text);
                             self.emit_popup_locked(
@@ -281,6 +359,7 @@ impl WatcherController {
                         }
                     }
                 }
+                copied && !is_modifier_vk
             }
             HotkeyAction::HideEsc => {
                 let mut st = self.state.lock().unwrap();
@@ -299,6 +378,7 @@ impl WatcherController {
                         None,
                     );
                 }
+                false
             }
             HotkeyAction::EnterClear => {
                 let mut st = self.state.lock().unwrap();
@@ -317,6 +397,7 @@ impl WatcherController {
                         None,
                     );
                 }
+                false
             }
         }
     }
@@ -586,6 +667,21 @@ impl WatcherController {
             || ctrl_type == UIA_ComboBoxControlTypeId
             || OFFICE_CUSTOM_TEXT_PROCESSES.contains(&proc_name.as_str());
         if !is_editable_type {
+            if self.debug {
+                let name = ctrl.CurrentName().map(|b| b.to_string()).unwrap_or_default();
+                let cls = ctrl.CurrentClassName().map(|b| b.to_string()).unwrap_or_default();
+                let sig = format!("SKIP-TYPE|{proc_name}|{}|{cls}|{name}", ctrl_type.0);
+                let mut st = self.state.lock().unwrap();
+                if st.last_debug_sig != sig {
+                    st.last_debug_sig = sig;
+                    let has_vp = ctrl.GetCurrentPattern(UIA_ValuePatternId).is_ok();
+                    let has_tp = ctrl.GetCurrentPattern(UIA_TextPatternId).is_ok();
+                    println!(
+                        "[DEBUG-SKIP] reason=ctrl_type proc={proc_name} type={} class={cls:?} name={name:?} has_vp={has_vp} has_tp={has_tp}",
+                        ctrl_type.0
+                    );
+                }
+            }
             return None;
         }
 
@@ -698,6 +794,19 @@ impl WatcherController {
         }
 
         if !has_tp && !has_vp {
+            if self.debug {
+                let name = ctrl.CurrentName().map(|b| b.to_string()).unwrap_or_default();
+                let cls = ctrl.CurrentClassName().map(|b| b.to_string()).unwrap_or_default();
+                let sig = format!("SKIP-NOPAT|{proc_name}|{}|{cls}|{name}", ctrl_type.0);
+                let mut st = self.state.lock().unwrap();
+                if st.last_debug_sig != sig {
+                    st.last_debug_sig = sig;
+                    println!(
+                        "[DEBUG-SKIP] reason=no_pattern proc={proc_name} type={} class={cls:?} name={name:?}",
+                        ctrl_type.0
+                    );
+                }
+            }
             return None;
         }
 

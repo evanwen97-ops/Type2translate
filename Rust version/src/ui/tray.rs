@@ -224,10 +224,6 @@ impl TrayIcon {
             let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
         }
     }
-
-    pub fn show_context_menu(&self, cfg: &AppConfig) -> Option<u32> {
-        show_context_menu_for_hwnd(self.hwnd, cfg)
-    }
 }
 
 /// Show the tray context menu without needing to hold any application mutex across the modal loop.

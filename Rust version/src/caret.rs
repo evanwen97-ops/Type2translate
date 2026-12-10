@@ -8,7 +8,7 @@ use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId, GUITHREADINFO,
+    GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId, GUITHREADINFO,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,6 +78,21 @@ pub fn get_win32_caret_rect() -> Option<CaretRect> {
             bottom,
         })
     }
+}
+
+/// Fallback anchor at the current mouse cursor position (useful for black-box apps like WeChat 4.x).
+pub fn get_cursor_caret_rect() -> CaretRect {
+    unsafe {
+        let mut pt = POINT::default();
+        if GetCursorPos(&mut pt).is_ok() {
+            return CaretRect {
+                left: pt.x,
+                top: pt.y,
+                bottom: pt.y + 24,
+            };
+        }
+    }
+    CaretRect::default()
 }
 
 /// Resolve lowercase executable filename (e.g. "code.exe") for a Windows PID.

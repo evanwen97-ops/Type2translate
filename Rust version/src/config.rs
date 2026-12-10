@@ -17,6 +17,14 @@ pub const HOTKEY_PRESETS: &[(&str, &str)] = &[
     ("alt+enter", "Alt+Enter"),
 ];
 
+pub const CAPTURE_HOTKEY_PRESETS: &[(&str, &str)] = &[
+    ("alt+q", "Alt+Q（推荐，适用于微信等）"),
+    ("alt+t", "Alt+T"),
+    ("alt+w", "Alt+W"),
+    ("ctrl+shift+q", "Ctrl+Shift+Q"),
+    ("ctrl+alt+q", "Ctrl+Alt+Q"),
+];
+
 pub fn default_blacklist() -> Vec<String> {
     vec![
         "keepass.exe".into(),
@@ -61,6 +69,9 @@ fn default_popup_opacity() -> u8 {
 }
 fn default_replace_hotkey() -> String {
     "double_alt".into()
+}
+fn default_force_capture_hotkey() -> String {
+    "alt+q".into()
 }
 fn default_max_input_length() -> usize {
     400
@@ -114,6 +125,9 @@ pub struct AppConfig {
     #[serde(default = "default_replace_hotkey")]
     pub replace_hotkey: String,
 
+    #[serde(default = "default_force_capture_hotkey")]
+    pub force_capture_hotkey: String,
+
     #[serde(default = "default_max_input_length")]
     pub max_input_length: usize,
 
@@ -139,6 +153,7 @@ impl Default for AppConfig {
             popup_position: default_popup_position(),
             popup_opacity: default_popup_opacity(),
             replace_hotkey: default_replace_hotkey(),
+            force_capture_hotkey: default_force_capture_hotkey(),
             max_input_length: default_max_input_length(),
             blacklist_processes: default_blacklist(),
         }
@@ -168,6 +183,13 @@ impl AppConfig {
             "" | "alt+alt" => "double_alt".into(),
             "ctrl+ctrl" => "double_ctrl".into(),
             other => other.into(),
+        };
+
+        let cap_hk = self.force_capture_hotkey.trim().to_lowercase();
+        self.force_capture_hotkey = if cap_hk.is_empty() {
+            "alt+q".into()
+        } else {
+            cap_hk
         };
     }
 

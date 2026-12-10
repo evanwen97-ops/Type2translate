@@ -320,13 +320,14 @@ fn main() {
 
     let watcher_for_hook = Arc::clone(&watcher);
     let _kb_hook = KeyboardHookGuard::install(move |vk, is_down| {
-        watcher_for_hook.handle_key_event(vk, is_down);
+        watcher_for_hook.handle_key_event(vk, is_down)
     });
 
     let hk_label = format_hotkey_label(&initial_cfg.replace_hotkey);
+    let cap_label = format_hotkey_label(&initial_cfg.force_capture_hotkey);
     tray.show_balloon(
         "Type2translate 已启动 (Rust)",
-        &format!("{hk_label} 一键替换上屏 · Alt+C 复制 · Ctrl+Alt+T 暂停/恢复"),
+        &format!("{hk_label} 替换 · {cap_label} 强制提取(微信) · Ctrl+Alt+T 暂停/恢复"),
     );
 
     *app_slot().lock().unwrap() = Some(AppRuntime {
